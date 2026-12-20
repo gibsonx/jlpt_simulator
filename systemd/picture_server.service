@@ -1,0 +1,18 @@
+[Unit]
+Description=JLPT Picture Server (Flask API)
+After=network.target mongod.service redis-server.service
+
+[Service]
+Type=simple
+User=root
+Group=root
+WorkingDirectory=/root/jlpt_simulator
+Environment=PYTHONUNBUFFERED=1
+EnvironmentFile=-/etc/default/picture_server
+ExecStart=/usr/bin/python3 /root/jlpt_simulator/callback/picture_server.py
+Restart=always
+RestartSec=5
+KillSignal=SIGINT
+
+[Install]
+WantedBy=multi-user.target

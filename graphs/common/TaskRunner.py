@@ -7,7 +7,7 @@ from libs.Utils import render_to_html
 from libs.Logger import logger
 from graphs.common.Schema import ExamType
 from libs.CosmosMongoDB import CosmosMongoDB
-from Insights.ReportCreator import JLPTProcessor,report_writer
+from Insights.ReportCreator import JLPTProcessor
 import requests
 import time
 from dotenv import load_dotenv
@@ -229,8 +229,8 @@ class EvalTaskRunner:
         data = processor.add_jlpt_analysis_to_json(data)
         data = processor.add_summary_data(data)
 
-        report_writer(data)
-
+        # JSON-only job: analysis is stored in exam_eval; the frontend pulls it
+        # (like papers) and renders natively. No HTML report generation.
         logger.info(json.dumps(data, ensure_ascii=False, separators=(',', ':')))
 
         # insert into mongodb

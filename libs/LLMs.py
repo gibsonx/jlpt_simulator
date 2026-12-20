@@ -15,13 +15,13 @@ OPENROUTER_CONFIG = {
 }
 
 openrouter_gpt_llm = ChatOpenAI(
-    model="gpt-5.4",
+    model="gpt-6.1-terra",
     temperature=0.1,
     **OPENROUTER_CONFIG
 )
 
 openrouter_gpt_mini_llm = ChatOpenAI(
-    model="openai/gpt-5.4-mini",
+    model="gpt-6-luna",
     temperature=0.1,
     **OPENROUTER_CONFIG
 )
@@ -34,37 +34,28 @@ openrouter_claude_llm = ChatOpenAI(
 )
 
 ### Azure models ######
-azure_gpt_llm = AzureChatOpenAI(
-    azure_endpoint="https://ai-rolandaws880125ai409947751408.openai.azure.com/openai/deployments/gpt-4.1/chat/completions?api-version=2025-01-01-preview",
-    api_key=os.environ["AZURE_API_KEY"],
-    model_name="gpt-4.1",
-    api_version="2025-01-01-preview",
-    temperature=0.2,
-    top_p=0.95
+azure_gpt_llm = ChatOpenAI(
+    model="gpt-6-luna",
+    temperature=0.1,
+    **OPENROUTER_CONFIG
 )
 
-azure_gpt_mini_llm = AzureChatOpenAI(
-    azure_endpoint="https://ai-rolandaws880125ai409947751408.cognitiveservices.azure.com/openai/deployments/gpt-4.1-mini/chat/completions?api-version=2025-01-01-preview",
-    api_key=os.environ["AZURE_API_KEY"],
-    model_name="gpt-4.1-mini",
-    api_version="2025-01-01-preview",
-    temperature=0.2,
-    top_p=0.95
+azure_gpt_mini_llm = ChatOpenAI(
+    model="gpt-6-luna",
+    temperature=0.1,
+    **OPENROUTER_CONFIG
 )
 
-azure_gpt_chat_llm = AzureChatOpenAI(
-    azure_endpoint="https://ai-rolandaws880125ai409947751408.cognitiveservices.azure.com/openai/responses?api-version=2025-04-01-preview",
-    api_key=os.environ["AZURE_API_KEY"],
-    model_name="gpt-5.2-chat",
-    api_version="2025-04-01-preview",
-    output_version="responses/v1",
-    streaming=True,
-    max_tokens=1000,
+azure_gpt_chat_llm = ChatOpenAI(
+    model="gpt-6-luna",
+    temperature=0.1,
+    **OPENROUTER_CONFIG
 )
+
 
 ### Actrive Model ###
 gen_outline_llm = openrouter_gpt_llm
-gen_llm = openrouter_claude_llm
-ref_llm = openrouter_claude_llm
+gen_llm = openrouter_gpt_llm
+ref_llm = openrouter_gpt_llm
 format_llm = openrouter_gpt_llm
-chat_llm = azure_gpt_chat_llm
+chat_llm = openrouter_gpt_mini_llm

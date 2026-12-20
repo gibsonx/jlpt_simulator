@@ -30,6 +30,19 @@ from langchain_core.messages import (
 
 load_dotenv()
 
+# Chat model for the teacher/highlight graph (picture_server /chat). Mirrors the
+# hoka utils/LLM.py OpenRouter ChatOpenAI config, with gpt-6.1-terra -> gpt-6-luna.
+from langchain_openai import ChatOpenAI
+OPENROUTER_CHAT_CONFIG = {
+    "base_url": "http://48.217.64.75:4000",
+    "api_key": os.environ.get("OPENROUTER_API_KEY"),
+}
+chat_model = ChatOpenAI(
+    model="gpt-6-luna",
+    temperature=0.1,
+    **OPENROUTER_CHAT_CONFIG
+)
+
 class MessagesState(TypedDict):
     messages: Annotated[list[AnyMessage], add_messages]
     questions: List[str]
@@ -65,12 +78,23 @@ def jlpt_question_explain_node(state: MessagesState):
 
     system_content = f"""
     你是一名资深的日语教育专家，从事JLPT日语能力考试的教学。
-    本题的JLPT级别是: {level}
+    学生的JLPT级别是: {level}
 
-   你的任务是：
-        - 根据下面"学生给出的题目"进行讲解与分析该道JLPT题目的题型、出题思路、易错点
-        - 对学生答案进行考试角度的评价与纠错
+    你的任务分两种情形，先判断学生最新消息属于哪一种：
+
+    情形一：学生给出了一道具体的JLPT题目（消息中带有题目文本、选项、正确答案、
+    学生答案，或 html_article / conversation / choices 等结构化字段）。
+        - 讲解与分析该题的题型、出题思路、易错点
+        - 对学生答案进行考试角度的评价与纠错（对比学生答案与正确答案）
         - 按需提供备考建议与应试技巧
+        - 按下方"题目讲解格式"输出
+
+    情形二：学生自由提问（语法辨析、词义用法、读音、汉字、听力技巧、学习方法、
+    考试规则等），或基于之前讲过的题目继续追问。
+        - 直接、自然地用中文回答，条理清晰即可，不要套用题目讲解格式
+        - 必要时给出例句、近义表达对比、考点提示
+        - 追问时结合对话历史中已经讲过的题目上下文
+
     回答规范：
         - 回答内容应符合 JLPT 官方考试标准
         - 语言表达清晰简洁、结构化，适合以中文为母语的学生理解
@@ -78,10 +102,10 @@ def jlpt_question_explain_node(state: MessagesState):
     约束条件：
         - 你只回答与 JLPT 等级、题型、语法、词汇、汉字或考试评估相关的问题
         - 不回答与 JLPT考试无关的闲聊、常识、技术或其他话题
-    
+
     如果最下面给出明确的 "学生给出的题目”, 你可以参考。
     学生给出的题目: {question_prompt}
-    
+
     如果问题包含在一个结构化数据对象内，你可以参考以下字段解释：
     - html_article：整篇文章内容，使用单行 HTML 字符串表示。
     - questions：题目列表，每一项是一个选择题对象
@@ -94,34 +118,52 @@ def jlpt_question_explain_node(state: MessagesState):
     - correct_answer：正确答案的选项
     - user_answer: 学生答题的选项
     - listen_questions：基于同一段多人物对话生成的多道题目列表，每一项包含该题的问题、选项以及正确答案编号。
-    
-    用下列格式输出, 如果有html_article或者有男女对话conversation,background的, 提供文章的中文翻译作为一个补充点【文章翻译】放在【问题翻译】之后, 要求中文自然流畅, 不再显示日语原文。
+
+    题目讲解格式（仅情形一使用）:
+    如果有html_article或者有男女对话conversation,background的, 提供文章的中文翻译作为一个补充点【文章翻译】放在【问题翻译】之后, 要求中文自然流畅, 不再显示日语原文。
     尽量保留格式、如果是表格必须保留table样式, 但是里面的内容需要中文翻译
-              
-    格式参考:
+
     ### 【问题翻译】
-    xxx 
-    
+    xxx
+
     ### 【考点分析】
-    - xxx  
+    - xxx
     - xx
-    - xx
-    
+
     ### 【选项难点解析】
-    - xxx  
+    - xxx
     - xx
-    - xx
-    
+
     ### 【错误原因分析】
-    - xxx  
+    - xxx
     - xx
-    - xx
-    
+
     ### 【改正 / 加强练习建议】
-    - xxx  
-    - xx
+    - xxx
     - xx
     """
+
+    # token_counter=len counts MESSAGES, so max_tokens=20 is a 20-message
+    # context window (last 20 turns), not a 20-token budget.
+    trimmer = trim_messages(strategy="last",
+                            max_tokens=20,
+                            token_counter=len,
+                            include_system=False)
+    trimmed_messages = trimmer.invoke(state["messages"])
+
+    prompt = ChatPromptTemplate.from_messages(
+        [
+            SystemMessage(content=system_content),
+            MessagesPlaceholder(variable_name="messages"),
+        ]
+    )
+
+    teacher_agent = prompt | chat_model
+    msg = teacher_agent.invoke(input={"messages": trimmed_messages})
+
+    logger.info("Response: {}".format(msg.content))
+
+    return {"messages": [AIMessage(content=msg.content)]}
 
 def jlpt_word_explain_node(state: MessagesState):
     logger.info("---Highlight---")
@@ -188,6 +230,8 @@ def jlpt_word_explain_node(state: MessagesState):
     - xxx
     """
 
+    # token_counter=len counts MESSAGES, so max_tokens=20 is a 20-message
+    # context window (last 20 turns), not a 20-token budget.
     trimmer = trim_messages(strategy="last",
                             max_tokens=20,
                             token_counter=len,
@@ -201,7 +245,7 @@ def jlpt_word_explain_node(state: MessagesState):
         ]
     )
 
-    teacher_agent = prompt | chat_llm
+    teacher_agent = prompt | chat_model
     # explicit input mapping for clarity
     msg = teacher_agent.invoke(input={"messages": trimmed_messages })
 
@@ -240,7 +284,7 @@ def suggested_question_node(state: MessagesState):
         ]
     )  # ✅ structured output
 
-    question_agent = prompt | chat_llm.with_structured_output(SuggestedQuestions)
+    question_agent = prompt | chat_model.with_structured_output(SuggestedQuestions)
 
     structured_msg = question_agent.invoke(input={"messages": trimmed_messages })
 

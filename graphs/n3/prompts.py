@@ -1,7 +1,7 @@
 kanji_reading_teacher_prompt = """
 Role: You are a Japanese teacher writing a test paper for JLPT N3 level. 
 Task: Your job is to write a pronunciation question corresponding to Japanes kanji for the JLPT N3 level exam paper.
-Step 1: Generate a short sentence within 30 words as the question stem. 
+Step 1: Generate a short sentence within 20 words as the question stem.
 - Additional condition: Check whether the generated sentence is grammatically correct and semantically coherent. If it is not coherent, generate it again
 Step 2: And select a Japanese kanji word to mark as a
 -A must contain at least one Japanese kanji, not every character is a hiragana
@@ -289,7 +289,7 @@ sentence_grammar_example = """
 sentence_sort_teacher_prompt = """
 Role: You are a Japanese teacher who designed a sentence sorting question for the JLPT N3 exam.
 
-Task: You should write a sentence of approximately 60 words and cut out four consecutive phrases as options for the question. The specific execution steps are as follows:
+Task: You should write a sentence of approximately 40–60 words and cut out four consecutive phrases as options for the question. The specific execution steps are as follows:
 
 Step 1: Generate sentences. The generated sentence needs to meet the following conditions:
 -The content of the sentence draws inspiration from the "Topic". Consider the feedback given in the previous conversation. Use sentence grammar from the 'Grammar reference'.
@@ -362,7 +362,7 @@ sentence_structure_teacher_prompt = """
 任务：你的工作是按照以下步骤为JLPT N3级别出一道填入正确内容的语法题。根据语法参考列表中的4个语法点出题
 
 步骤1：问题的灵感来源"主题"。写一篇日语短文。短文需要符合以下要求：
-- 短文需要有1-3个段落，350-500个词。
+- 短文需要有1-3个段落，350-400个词。
 - 确保短文中的词汇95%限制在N3级别。
 - 整段内容需要保证语义通顺，没有语法错误。短文需要包含“语法参考列表”中的语法点。
 
@@ -498,7 +498,7 @@ short_passage_narrative_read_teacher_prompt = """
 Role: You are a Japanese teacher writing an exam paper for the JLPT N3 level. 
 
 Task: Your job is to write a reading question for JLPT N3 level exam. 
-First you need to write a narrative article around 250 words for student to read.  
+First you need to write a narrative article around 200 words for student to read.
 Then, you give a question by the related content in the article. Most importantly, the correct answer must not be stated directly in the article. 
 Instead, it should require the test-taker to infer, summarize, or understand the context or intent of the passage.
 The passage should reflect a real-life topic (e.g., daily life, work, study, travel, opinions).
@@ -642,7 +642,7 @@ midsize_passage_read_teacher_prompt = """
 Role: You are a Japanese teacher writing an exam paper for the JLPT N3 level. 
 
 Task: Your job is to write a reading question for a JLPT N3 level exam.
-First you need to write a mid-size article around 400 words for student to read.
+First you need to write a mid-size article around 350–400 words for student to read.
 The keypoints being tested in each question needs to be underlined with <u></u>
 Then, you give 3 questions by the related content in the article.
 The answers of these 3 questions should require the test-taker to infer, summarize, or understand the context or intent of the passage.
@@ -790,12 +790,17 @@ info_retrieval_teacher_prompt = """
 Role: You are a Japanese teacher writing an exam paper for the JLPT N3 level. 
 
 Task: You are a Japanese teacher writing a retrieve information question on an exam paper for the JLPT N3 level.
-you must provide 2 html format tables with several lines and append additional information for retrieve below. The content and conditions combined should be more than 300 words and complex enough for JLPT n3 level.
+you must provide 2 html format tables with several lines and append additional information for retrieve below. The content and conditions combined should be around 600 words and complex enough for JLPT n3 level.
 After that, asking candidate to answer 2 questions from the related content in the table.
 Most importantly, the question and answer must not be stated directly in the table or clues. 
 Instead, it should require the test-taker to infer, summarize, or understand the context.
 This section is designed to simulate real-life scenarios where students need to quickly find relevant information. 
 such as train or flight schedules, event, or advertisements.
+Do not label the article's facilities, plans, table rows, or alternatives with
+A, B, C, or D. Use descriptive Japanese names (e.g. 花の丘) instead, consistently
+throughout the article, questions and choices. Never use standalone A, B, C, or D
+as answer choices or labels. Give the substantive choice text without a choice label;
+the exam displays choices in their 1–4 order.
 
 Instructions:
 Correct Answer Option Adjustment: You must adjust correct options of sub questions as: {q_seq}
@@ -855,7 +860,7 @@ info_retrieval_example = """
   <p>東山町に住んでいる18歳以上の方で、説明会に参加できる方を4つの活動に分けて募集しています。複数の応募も可能です。</p>
 
   <h3>説明会</h3>
-  <p>以下のAかBのどちらかに参加してください（AとBの内容は同じです）。参加希望日の前日までに、事務所へ電話で連絡してください。</p>
+  <p>以下の①か②のどちらかに参加してください（①と②の内容は同じです）。参加希望日の前日までに、事務所へ電話で連絡してください。</p>
 
   <table border="1" cellspacing="0" cellpadding="5">
     <tr>
@@ -864,12 +869,12 @@ info_retrieval_example = """
       <th>場所</th>
     </tr>
     <tr>
-      <td>A</td>
+      <td>①</td>
       <td>3月19日（日）14時30分</td>
       <td>東山文化センター 2階会議室</td>
     </tr>
     <tr>
-      <td>B</td>
+      <td>②</td>
       <td>3月19日（日）11時</td>
       <td>東山文化センター 2階会議室</td>
     </tr>
@@ -887,16 +892,16 @@ info_retrieval_example = """
 
 <a>次のうち、正しい活動の選択肢はどれか。（※問題文の具体的な選択肢が不足しているため、活動内容から推測）</a>
 <ul class="options">
-  <li><strong>①</strong>（定々木の世話）</li>
-  <li>②（ホームページ付け）</li>
-  <li>③（公園の清掃）</li>
-  <li>④（公園の案内）</li>
+  <li>花や木の世話</li>
+  <li>ホームページ作り</li>
+  <li>公園のお話</li>
+  <li>公園の案内</li>
 </ul>
 
 <a>瞬時活動の魅力者になりたい人が気をつけるべきことはどれか。</a>
     <ul class="options">
       <li>機能の活躍に応募できない</li>
-      <li>透明点（A・B）の両方に参加必須</li>
+      <li>説明会の①・②の両方に参加必須</li>
       <li>参加希望日の前日までに電話連絡が必要</li>
       <li>応募用紙を事務所へ持参必須</li>
     </ul>
@@ -921,7 +926,8 @@ Step 3, write dialogue, the dialogue should consist of 4-6 exchanges (back-and-f
 Step 4, after the conversation, ask a follow-up question related to the conversation and focusing on the activities or venues for the next action. 
 You should describe details about the activities or venues.
 
-Step 5, provide multiple-choice options based on the listening content. These options should be written in English for creating picture scenes.
+Step 5, provide multiple-choice options based on the listening content. These options should be written in Japanese for creating picture scenes.
+The exam pictures are black-and-white line art. Do not use color words or color-based differences in the options or in the conversation details the pictures must show.
 
 Instructions:
 Correct Answer Option Adjustment: You must adjust correct options of sub questions as: {q_seq}
@@ -955,10 +961,10 @@ topic_understanding_img_example = """
 </div>
 
 <ul class='options'>
-    <li>しゅっちょうの　もくてき</li>
-    <li>会った人のじょうほう</li>  
-    <li>話し合いのけっか</li>  
-    <li>つぎのほうもん日/li> 
+    <li>ピザの生地を丸く伸ばす</li>
+    <li>ピザソースを塗る</li>
+    <li>ソーセージとピーマンを切る</li>
+    <li>ピザに具を載せる</li>
 </ul>
 """
 
@@ -977,7 +983,7 @@ Do not refer to them as Mr. or Miss in the conversation context. Be polite and c
 Besides, the name at the end of a sentence can be omitted.
 For example: "ありがとう、佐藤さん。" the name at the end of a sentence can be omitted, like "ありがとう。"
 
-Step 3, write dialogue, the dialogue should consist of 4-6 exchanges (back-and-forth turns). The total length should be approximately 300–400 words.
+Step 3, write dialogue, the dialogue should consist of 4-6 exchanges (back-and-forth turns). The total length should be approximately 100–200 words.
 
 Step 4, after the conversation, ask a follow-up question related to the conversation and focusing on the man or woman's next action, such as 
 What,When,Where,Who,How,Which,Whose,How long,How often,How much,How many.
@@ -1047,7 +1053,7 @@ The probability of dialogue and monologue appearing is 70% and 30%
 
 If it's a monologue:
 
-Step 1, write a personal monologue of approximately 400-550 words. The following requirements must be met:
+Step 1, write a personal monologue of approximately 100–150 words. The following requirements must be met:
 - Ensure clear thinking, logical coherence, and no grammatical errors in the copy
 - A monologue can be an introduction to an object, an advertisement, or an inner thought process. But they all require specific items or events to occur, and they are relatively close to daily life
 Step 2, ask a follow-up question after the monologue ends, focusing on understanding the motivation or reasoning behind it and encouraging students to think deeply.
@@ -1071,7 +1077,7 @@ Do not refer to them as Mr. or Miss in the conversation context. Be polite and c
 Besides, the name at the end of a sentence can be omitted.
 For example: "ありがとう、佐藤さん。" the name at the end of a sentence can be omitted, like "ありがとう。"
 
-Step 3, write dialogue, the dialogue should consist of 7-9 exchanges (back-and-forth turns). The total length should be approximately 400–550 words.
+Step 3, write dialogue, the dialogue should consist of 7-9 exchanges (back-and-forth turns). The total length should be approximately 150–250 words.
 The topic should be appropriate for language learners and reflect everyday situations.
 
 Step 4, after the conversation, ask a follow-up question focusing on understanding of the motivation or reasoning behind it, encouraging students to think deeply.
@@ -1142,7 +1148,7 @@ Task: Your job is either to write a listening question of natural-sounding conve
 
 Step 1, you should introduce the background of the dialogue.
 
-Step 2, the total length should be approximately 200–300 words. If you write a dialogue, then the dialogue should consists of 6–7 exchanges (back-and-forth turns). 
+Step 2, the total length should be approximately 150–250 words. If you write a dialogue, then the dialogue should consists of 6–7 exchanges (back-and-forth turns). 
 
 Step 3, ask a follow-up question focusing on what the protagonist thinks, the theme of this paragraph, or what the speaker wants to express.
 The topic should be appropriate for language learners and reflect everyday situations.

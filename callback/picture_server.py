@@ -1,9 +1,5 @@
-from io import BytesIO
-from PIL import Image
-import requests
 import json
 from flask import Flask, request, jsonify,Response, stream_with_context
-from azure.storage.blob import BlobServiceClient
 from dotenv import load_dotenv
 import sys, os, uuid
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -30,84 +26,6 @@ users = {
 def verify_password(username, password):
     if username in users and check_password_hash(users[username], password):
         return username
-
-# Initialize Blob client
-blob_service_client = BlobServiceClient.from_connection_string(os.getenv("AZURE_STORAGE_CONNECTION_STRING"))
-container_client = blob_service_client.get_container_client(os.getenv("AZURE_IMAGE_CONTAINER", "images"))
-
-@app.route('/4o-image-callback', methods=['POST'])
-def handle_callback():
-    """Handle callback from 4o image generation service."""
-    data = request.json
-
-    code = data.get('code')
-    msg = data.get('msg')
-    callback_data = data.get('data', {})
-    task_id = callback_data.get('taskId')
-    info = callback_data.get('info')
-
-    logger.info(f"Received 4o image generation callback: taskId={task_id}, status={code}, message={msg}")
-
-    if code == 200:
-        logger.info("Task completed successfully")
-        result_urls = info.get('result_urls', []) if info else []
-
-        logger.info(f"Generated {len(result_urls)} images")
-        for i, url in enumerate(result_urls):
-            logger.info(f"Image {i + 1}: {url}")
-
-            try:
-                # Download image
-                response = requests.get(url)
-                if response.status_code == 200:
-                    # Open the image
-                    img = Image.open(BytesIO(response.content))
-
-                    # Resize: long side = 500px, maintain aspect ratio
-                    width, height = img.size
-                    if width > height:
-                        new_width = 500
-                        new_height = int((500 / width) * height)
-                    else:
-                        new_height = 500
-                        new_width = int((500 / height) * width)
-
-                    img_resized = img.resize((new_width, new_height), Image.Resampling.LANCZOS)
-
-                    # Save to buffer
-                    buffer = BytesIO()
-                    img_resized.save(buffer, format="PNG")
-                    buffer.seek(0)
-
-                    # Blob name: organize by task
-                    blob_name = f"4o_images_{task_id}_image_{i + 1}.png"
-
-                    # Upload to Azure Blob
-                    container_client.upload_blob(
-                        name=blob_name,
-                        data=buffer,
-                        overwrite=True
-                    )
-
-                    logger.info(f"Uploaded resized {blob_name} ({new_width}x{new_height}) to Azure Blob Storage")
-                else:
-                    logger.error(f"Failed to download image: status {response.status_code}")
-
-            except Exception as e:
-                logger.error(f"Image download/upload failed: {e}")
-
-    else:
-        logger.error(f"4o image generation failed: {msg}")
-
-        if code == 400:
-            logger.error("Content policy violation or parameter error")
-        elif code == 451:
-            logger.error("Image download failed")
-        elif code == 500:
-            logger.error("Server internal error")
-
-    # Always acknowledge callback
-    return jsonify({'status': 'received'}), 200
 
 @app.route("/run_exam", methods=["POST"])
 @auth.login_required
@@ -370,12 +288,21 @@ def chat():
                             if "chunk" in chunk_data and hasattr(chunk_data["chunk"], "content"):
                                 content = chunk_data["chunk"].content
 
-                                if content and isinstance(content, list):
+                                # OpenAI-compatible models stream plain string
+                                # content; Anthropic-style models stream a list
+                                # of typed blocks. Handle both.
+                                if isinstance(content, str):
+                                    if content:
+                                        yield json.dumps({
+                                            "type": "text",
+                                            "content": content
+                                        }, ensure_ascii=False)
+                                elif isinstance(content, list):
                                     for item in content:
                                         if (isinstance(item, dict) and
                                                 item.get("type") == "text" and
                                                 "text" in item):
-                                            text = item["text"].strip()
+                                            text = item["text"]
                                             if text:
                                                 yield json.dumps({
                                                     "type": "text",
@@ -545,4 +472,4 @@ def chat_history():
 
 
 if __name__ == '__main__':
-    app.run(host="0.0.0.0", port=3000, debug=True)
+    app.run(host="0.0.0.0", port=3001, debug=True)

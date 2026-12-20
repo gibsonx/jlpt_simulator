@@ -81,17 +81,16 @@ class GraphBuilder:
             params = {
                 "gan_history": gan_history,
                 "example": example,
-                "messages": state["messages"],
-                "q_seq": q_seq
+                "messages": [msg for msg in state["messages"] if msg.type != "system"],
+                "q_seq": q_seq,
+                "grammar": grammar or "",
             }
-
-            if grammar:
-                params["grammar"] = grammar
 
             # Format the prompt to get the actual text
             resolved_prompt = prompt.format_messages(**params)
 
-            state["messages"].insert(0, resolved_prompt[0])
+            if not any(message.type == "system" for message in state["messages"]):
+                state["messages"].insert(0, resolved_prompt[0])
 
             generate = prompt | llm
 
@@ -101,7 +100,7 @@ class GraphBuilder:
 
         return question_generator
 
-    def reflection_node_builder(self, llm, reflection_prompt_text: str = None):
+    def reflection_node_builder(self, llm, reflection_prompt_text: str = None, batch: bool = False, gan_history: Optional[str] = ""):
         def reflection_node(state):
             logger.info("---REVISOR---")
 
@@ -126,21 +125,40 @@ class GraphBuilder:
             # Use provided reflection prompt text if given, otherwise fall back to the original default.
             system_content = f"""
                You are a senior Japanese language educator reviewing a JLPT exam paper. Generate an English critique and recommendations for the Japanese teacher's submission.
-               Please think deeply and give clear and concise feedback on the following factors:
-                 - For content accuracy, you must verify that the questions are abide by corresponding JLPT level exam requirements and appropriately challenging according to the instruction provided in the conversation.
+               Please think deeply and give clear and concise feedback with explicit improvement suggestion on the following factors:
+                 - For content accuracy, verify that questions follow the corresponding JLPT exam requirements and are appropriately challenging.
+                 - Treat each target vocabulary word explicitly prescribed by the system instructions, original user request, or outline as fixed and acceptable for the requested level. Do not question its JLPT level, recommend replacing it, or request confirmation of its level. This rule applies only to prescribed targets, not to examples or other vocabulary introduced in the question or options.
+                 - Still check that the prescribed word is used naturally and has the correct spelling, reading, meaning and answer in context. Review other vocabulary and the overall difficulty as usual.
                  - Review the question and its answer options to ensure the question is clearly worded, grammatically correct, unambiguous, and that exactly one option is definitively the correct answer while all others are clearly incorrect. No duplicated answers in the options.
-                 - You must review the "Historical Generation" to ensure no previously asked questions(q) or given answers(a) in the current generation. 
-                 Take a comprehensive view of all the examination points, and avoid testing the same points in the same or different types of questions. 
-                 For example, if multiple questions test the same vocabulary in different questions, or if multiple questions test the same grammatical points in grammar questions.
+                 - Within the current subsection, avoid repeating questions or testing the same vocabulary or grammar point.
                  - You should also ensure the content is culturally appropriate and relevant to Japanese culture and native expression.\n\n
                  {reflection_prompt_text}
-               However, Don't suggest to add any question instructions to the context. Don't suggest anything about html format. Do not suggest including instructions in the question such as whether it tests meaning, kanji, or context.     
+               However, Don't suggest to add any question instructions to the context. Don't suggest anything about html format. Do not suggest including instructions in the question such as whether it tests meaning, kanji, or context.
+               The listening follow-up question sequence is played by design; do not suggest moving the question before the dialogue or repeating it there.
                Finally, if you believe the submission is qualified, simply reply with "GOOD ENOUGH". Otherwise, provide a detailed critique and your recommendations for improvement.
                """
 
+            if gan_history and gan_history.strip():
+                system_content += (
+                    "\nCompare the current questions and answers with Historical Generation "
+                    "and flag repeated questions or answers."
+                )
+            else:
+                system_content += (
+                    "\nNo historical questions were supplied. Skip historical duplicate "
+                    "checks; do not mention the absence of history in your feedback."
+                )
+
+            if batch:
+                # Keep the original outline, teacher instructions, and latest full
+                # draft visible to the reviewer without reversing message roles.
+                translated = [msg for msg in state["messages"] if msg.type != "system"]
+                if system_msg:
+                    system_content += "\nTeacher instructions and history:\n" + system_msg.content
+
             reflection_prompt = ChatPromptTemplate.from_messages(
                 [
-                    ("system", system_content),
+                    SystemMessage(content=system_content),
                     MessagesPlaceholder(variable_name="messages"),
                 ]
             )
@@ -156,7 +174,7 @@ class GraphBuilder:
 
         return reflection_node
 
-    def formatter_node_builder(self, llm, OutType: Type[TypedDict]):
+    def formatter_node_builder(self, llm, OutType: Type[TypedDict], batch: bool = False):
         def formatter_node(state):
             logger.info("--- Formatter ---")
 
@@ -177,7 +195,7 @@ class GraphBuilder:
                         """You are a AI assistance. your job is to format the Context to the structured output following 
                         the instruction below: 
                         1. you should not change any context and html tags, except removing change line tags like \\n or \\n\\n from the context.
-                        2. use the content inside <a></a> as the html_question. And, write the content in the <ul class='options'></ul> as choices, pick content in <p class='follow-up'></p> as follow_up. 
+                        2. use the content inside <a></a> as the html_question, unless the tag carries a follow-up class. Write the content in the <ul class='options'></ul> as choices. Pick the follow-up stem as follow_up from any follow-up markup: <p class='follow-up'>, <a class='follow-up'>, <a class='follow_up'> or <div class='follow-up'>; such follow-up content must go to follow_up, not html_question.
                         3. Also, question requirements, options and correct answer should not be written in the html_question.
                         4. write the content in the <div class='article'></div> in html_article. but choices in <li></li> must be excluded.
                         5. use the content inside <li></li> as choices and keep html format, but <li></li> tags must be excluded.
@@ -186,6 +204,11 @@ class GraphBuilder:
                     )
                 ]
             )
+            if batch:
+                formatter_prompt += [("system", """The Context contains an entire subsection.
+Return one item in results for each outlined topic, preserving its 1-based outline_index.
+Each item must contain that index and its complete result. Do not combine articles or
+omit any questions. Apply the formatting instructions separately to each result.""")]
             format_pipeline = formatter_prompt | llm.with_structured_output(OutType)
 
             msg = format_pipeline.invoke(input={"question": question})
@@ -199,7 +222,7 @@ class GraphBuilder:
 
     def should_continue(self, state):
         if state["messages"]:
-            if len(state["messages"]) > 7:
+            if len(state["messages"]) > 20:
                 logger.info("--- Reach the Maximum Round ---")
                 return "formatter"
             elif "GOOD ENOUGH" in state["messages"][-1].content:
@@ -227,7 +250,7 @@ class GraphBuilder:
 
         return builder.compile()
 
-    def build_agent(self, prompt_text: str, example: str, reflection_prompt: str, output_cls: Any, q_seq: Optional[str] = "", gan_history: Optional[str] = "", grammar: Optional[str] = None):
+    def build_agent(self, prompt_text: str, example: str, reflection_prompt: str, output_cls: Any, q_seq: Optional[str] = "", gan_history: Optional[str] = "", grammar: Optional[str] = None, batch: bool = False):
         self.nodes["online_search"] = self.online_search_node_builder()
         if grammar:
             self.nodes["generator"] = self.generation_node_builder(
@@ -250,10 +273,13 @@ class GraphBuilder:
         # Pass the reflection_prompt to the reflection node builder
         self.nodes["reflector"] = self.reflection_node_builder(
             llm=self.ref_llm,
-            reflection_prompt_text=reflection_prompt
+            reflection_prompt_text=reflection_prompt,
+            batch=batch,
+            gan_history=gan_history,
         )
-        self.nodes["formatter"] = self.formatter_node_builder(llm=self.fmt_llm
-                                                              , OutType=output_cls)
+        self.nodes["formatter"] = self.formatter_node_builder(
+            llm=self.fmt_llm, OutType=output_cls, batch=batch
+        )
 
         graph = self.build_graph(StateGraph(GraphState), self.nodes)
         return graph

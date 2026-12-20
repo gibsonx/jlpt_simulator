@@ -73,7 +73,6 @@ class ImageListenQuestionOutput(TypedDict):
 class ListenImmediateQuestionOutput(TypedDict):
     """Listen Simple Question Formatted Output"""
     follow_up: Annotated[str, "the follow-up question"]
-    conversation: List[ListenConversation]
     choices: Annotated[List, "answer options as a list, each option is in string format"]
     correct_answer: Annotated[int, "correct option number"]
 

@@ -1,8 +1,6 @@
-import inspect
+import importlib
 import json
 import logging
-from uuid import UUID
-import random
 import time
 import uuid
 from typing import *
@@ -43,6 +41,8 @@ class ExamGenerator:
         live_results = []
 
         start_time = time.time()
+        outliner = importlib.import_module(f"graphs.{self.level}.outliner")
+        instruction = getattr(outliner, f"{self.exam_type.lower()}_instruction")
 
         for section in data['sections']:
 
@@ -61,86 +61,42 @@ class ExamGenerator:
                 function_name = subsection['subsection_title']
                 questions = subsection['question_topics']
 
-                # normal subsections keep their own sequence starting from 1
-                local_seq = 1
+                is_topic_understanding = function_name in {
+                    "topic_understanding_txt", "topic_understanding_img"
+                }
+                start_seq = shared_topic_understanding_seq if is_topic_understanding else 1
+                handler = JLPTTaskFactory(graph=GraphBuilder(exam_uid=self.task_id), level=self.level)
+                instruction_line = "\n".join(
+                    line.strip() for line in instruction.splitlines()
+                    if f"({function_name})" in line
+                ) or subsection.get('description', '')
 
-                for question in tqdm(questions, desc=f"Processing {subsection['subsection_title']}"):
-                    graph = GraphBuilder(exam_uid=self.task_id)
-                    handler = JLPTTaskFactory(graph=graph, level=self.level)
+                if questions:
+                    max_attempts = 3
+                    for attempt in range(max_attempts):
+                        try:
+                            results = handler.generate_subsection(
+                                subsection, instruction_line,
+                                gan_history=_extract_questions_qa_lines(live_results, 40),
+                                start_seq=start_seq,
+                            )
+                            if len(results) != len(questions):
+                                raise ValueError("Result count does not match the subsection outline")
+                            break
+                        except Exception as e:
+                            logger.error(
+                                "Error generating subsection %s (attempt %s/%s): %s",
+                                function_name, attempt + 1, max_attempts, e, exc_info=True,
+                            )
+                            if attempt == max_attempts - 1:
+                                return None
+                            time.sleep(30)
 
-                    func = getattr(handler, function_name, None)
-
-                    if func:
-                        max_attempts = 3
-
-                        for attempt in range(max_attempts):
-                            try:
-                                sig = inspect.signature(func)
-                                params = sig.parameters
-
-                                # Determine sequence rule for this subsection
-                                is_topic_understanding = function_name in [
-                                    "topic_understanding_txt",
-                                    "topic_understanding_img"
-                                ]
-
-                                # Choose correct sequence number
-                                if is_topic_understanding:
-                                    seq_to_pass = shared_topic_understanding_seq
-                                else:
-                                    seq_to_pass = local_seq
-
-                                # Build arguments
-                                args = [
-                                    question['topic'],
-                                    question['correct_answer_seq'],
-                                    _extract_questions_qa_lines(live_results, 40)
-                                ]
-
-                                if 'grammar' in question and question['grammar']:
-                                    args.append(question['grammar'])
-
-                                if 'seq' in params:
-                                    args.append(seq_to_pass)
-
-                                # Execute
-                                result = func(*args)
-
-                                if not result:
-                                    raise ValueError("No data available for processing")
-
-                                question['result'] = result
-                                live_results.append(result)
-
-                                # Update sequence after success
-                                if is_topic_understanding:
-                                    shared_topic_understanding_seq += 1
-                                else:
-                                    local_seq += 1
-
-                                break  # exit retry loop
-
-                            except Exception as e:
-                                logger.error(
-                                    f"Error {e} on {question['topic']} "
-                                    f"(attempt {attempt + 1}/{max_attempts})"
-                                )
-
-                                if attempt < max_attempts - 1:
-                                    # retry with another topic
-                                    question['topic'] = random.choice(self.topics)
-                                    time.sleep(30)
-                                    logger.info(f"Retry {attempt + 1} after 30 seconds")
-                                else:
-                                    # ❌ FAILED after 3 attempts → STOP entire pipeline
-                                    logger.error(
-                                        f"FAILED after {max_attempts} attempts on "
-                                        f"{question['topic']}. RETURNING NONE."
-                                    )
-                                    return None
-                    else:
-                        logger.error(f"Method {function_name} not found")
-                        return None
+                    for question, result in zip(questions, results):
+                        question['result'] = result
+                    live_results.extend(results)
+                    if is_topic_understanding:
+                        shared_topic_understanding_seq += len(results)
 
                 # store subsection output
                 output_section['subsections'].append({

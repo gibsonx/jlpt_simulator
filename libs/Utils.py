@@ -1,10 +1,18 @@
-import pandas as pd
+import os
+import re
 import time
+import uuid
+import wave
+from html import unescape
+from io import BytesIO
+from xml.sax.saxutils import escape, quoteattr
+
+import pandas as pd
 import requests
+from PIL import Image
 import azure.cognitiveservices.speech as speechsdk
 from azure.storage.blob import BlobServiceClient, ContentSettings
 from libs.Logger import logger
-import os
 from pydub import AudioSegment
 from dotenv import load_dotenv
 
@@ -72,11 +80,13 @@ def render_to_html(sections):
             for idx, qtopic in enumerate(subsection.get("question_topics", []), 1):
                 result = qtopic.get("result", {})
                 if isinstance(result, dict):
-                    html += _render_result(result, idx)
+                    html += _render_result(
+                        result, idx, subsection_title=subsection.get("subsection_title")
+                    )
     html += '</body></html>'
     return html
 
-def _render_result(result, idx=1):
+def _render_result(result, idx=1, subsection_title=None):
     html = f'<strong>{idx}番.</strong></br></br>'
     if isinstance(result, dict):
         if "html_article" in result:
@@ -119,10 +129,11 @@ def _render_result(result, idx=1):
                     correct = q.get("correct_answer", -1)
                     html += '<ul>\n'
                     for idx, choice in enumerate(q["choices"], 1):
+                        number = f"{idx}. " if subsection_title == "info_retrieval" else ""
                         if idx == correct:
-                            html += f"<li><b>{choice}</b> <span style='color:green;'>(correct)</span></li>\n"
+                            html += f"<li>{number}<b>{choice}</b> <span style='color:green;'>(correct)</span></li>\n"
                         else:
-                            html += f"<li>{choice}</li>\n"
+                            html += f"<li>{number}{choice}</li>\n"
                     html += '</ul>\n'
         if "listen_questions" in result and isinstance(result["listen_questions"], list):
             for idx, q in enumerate(result["listen_questions"],1):
@@ -140,21 +151,109 @@ def _render_result(result, idx=1):
 
 
 def AzureAIVoice(text, voice_name, filename, speed="0%"):
-    speech_config = speechsdk.SpeechConfig(subscription=os.environ["SPEECH_KEY"], endpoint=os.environ["SPEECH_ENDPOINT"])
-    speech_config.speech_synthesis_voice_name = voice_name
-    audio_config = speechsdk.audio.AudioOutputConfig(filename=filename)
-    synthesizer = speechsdk.SpeechSynthesizer(speech_config=speech_config, audio_config=audio_config)
+    """Synthesize plain text into a validated WAV file, reporting Azure failures."""
+    if not isinstance(text, str):
+        raise ValueError(f"Speech text must be a string for {filename}")
 
-    # Wrap the text in SSML with prosody rate
-    ssml = f"""
-    <speak xmlns="http://www.w3.org/2001/10/synthesis" version="1.0" xml:lang="ja-JP">
-        <voice name='{voice_name}'>
-            <prosody rate='{speed}' pitch="medium">{text}</prosody>
-        </voice>
-    </speak>
-    """
+    # Generated conversations may contain HTML breaks and speaker labels; neither
+    # should be inserted verbatim as SSML or read aloud as part of the dialogue.
+    text = re.sub(r"<\s*br\s*/?\s*>", "\n", text, flags=re.IGNORECASE)
+    text = re.sub(r"</?(?:p|div)\b[^>]*>", "\n", text, flags=re.IGNORECASE)
+    text = re.sub(r"</?[A-Za-z][^>]*>", "", text)
+    text = unescape(text)
+    text = re.sub(r"^(?:男|女)(?:[12１２])?\s*[：:]\s*", "", text.strip())
+    text = re.sub(r"\s+", " ", text).strip()
+    if not text:
+        raise ValueError(f"Speech text is empty after removing markup for {filename}")
 
-    synthesizer.speak_ssml_async(ssml).get()
+    # Use a unique temporary file, then atomically replace only after validation.
+    # A failed request cannot leave an empty WAV or overwrite a previous result.
+    temp_filename = f"{filename}.{uuid.uuid4().hex}.tmp.wav"
+    synthesizer = None
+    result = None
+    try:
+        ssml = (
+            '<speak xmlns="http://www.w3.org/2001/10/synthesis" version="1.0" xml:lang="ja-JP">'
+            f'<voice name={quoteattr(voice_name)}><prosody rate={quoteattr(speed)} pitch="medium">'
+            f'{escape(text)}</prosody></voice></speak>'
+        )
+        for attempt in range(5):
+            speech_config = speechsdk.SpeechConfig(subscription=os.environ["SPEECH_KEY"], endpoint=os.environ["SPEECH_ENDPOINT"])
+            speech_config.speech_synthesis_voice_name = voice_name
+            speech_config.set_speech_synthesis_output_format(
+                speechsdk.SpeechSynthesisOutputFormat.Riff16Khz16BitMonoPcm
+            )
+            audio_config = speechsdk.audio.AudioOutputConfig(filename=temp_filename)
+            synthesizer = speechsdk.SpeechSynthesizer(speech_config=speech_config, audio_config=audio_config)
+            result = synthesizer.speak_ssml_async(ssml).get()
+            if result.reason == speechsdk.ResultReason.SynthesizingAudioCompleted:
+                break
+            details = result.cancellation_details if result.reason == speechsdk.ResultReason.Canceled else None
+            reason = getattr(details, "reason", None)
+            code = getattr(details, "error_code", None)
+            error = getattr(details, "error_details", None)
+            failure = (
+                f"Azure speech synthesis failed for {filename}: "
+                f"result={result.reason}, cancellation={reason}, code={code}, details={error}"
+            )
+            # Drop the synthesizer on every path: its native output stream keeps
+            # the temp file open, which on Windows blocks retry, os.replace and
+            # cleanup with WinError 32 for as long as the object stays alive.
+            synthesizer = None
+            result = None
+            transient = code in (
+                speechsdk.CancellationErrorCode.ServiceTimeout,
+                speechsdk.CancellationErrorCode.ConnectionFailure,
+            )
+            if transient and attempt < 4:
+                logger.warning(f"{failure} — retrying ({attempt + 1}/4)")
+                # Exponential backoff gives a slow/stalled speech endpoint time to
+                # recover between attempts (ServiceTimeout is server-side RTF).
+                time.sleep(min(2 ** (attempt + 1), 30))
+                continue
+            raise RuntimeError(failure)
+        # Release the synthesizer before file operations even on success: the
+        # stream can stay open briefly after get() returns.
+        synthesizer = None
+        result = None
+        try:
+            with wave.open(temp_filename, "rb") as audio:
+                if audio.getnframes() <= 0:
+                    raise ValueError("WAV contains no audio frames")
+        except (OSError, EOFError, wave.Error, ValueError) as exc:
+            raise RuntimeError(f"Azure returned an invalid WAV for {filename}: {exc}") from exc
+        _replace_with_retry(temp_filename, filename)
+    finally:
+        synthesizer = None
+        result = None
+        if os.path.exists(temp_filename):
+            try:
+                _remove_with_retry(temp_filename)
+            except PermissionError:
+                # Never let cleanup mask the original error; the uniquely named
+                # temp file is harmless and can be removed later.
+                logger.warning(f"Temp speech file still locked, left on disk: {temp_filename}")
+
+
+def _retry_file_op(operation, path, attempts=10, delay=0.3):
+    """Retry a file operation while another process holds the Windows lock."""
+    last_exc = None
+    for attempt in range(attempts):
+        try:
+            operation(path)
+            return
+        except PermissionError as exc:
+            last_exc = exc
+            time.sleep(delay * (attempt + 1))
+    raise last_exc
+
+
+def _replace_with_retry(temp_filename, filename):
+    _retry_file_op(lambda p: os.replace(temp_filename, p), filename)
+
+
+def _remove_with_retry(path):
+    _retry_file_op(os.remove, path)
 
 def _generate_dialogue(content, type, seq, uid):
 
@@ -362,6 +461,15 @@ def _generate_multi_dialogue(content, type, seq, uid):
     return f"{os.environ['AZURE_CONTAINER_URL']}/{os.environ['AZURE_VOICE_CONTAINER']}/{blob_name}"
 
 
+def _split_speaker(text):
+    """Split a leading 男/女 speaker marker off an utterance (immediate_ack stem)."""
+    match = re.match(r"^\s*(男|女)\s*[:：]\s*(.*)$", text, re.S)
+    if match:
+        gender = "male" if match.group(1) == "男" else "female"
+        return gender, match.group(2).strip()
+    return "female", text.strip()
+
+
 def _generate_express(content, type, seq, uid):
 
     base_path = os.environ["PROJECT_PATH"]
@@ -379,7 +487,13 @@ def _generate_express(content, type, seq, uid):
         "female": "nanami",
     }
 
-    dialogue = [(voice_map[line["gender"]], line["context"]) for line in content["conversation"]]
+    conversation = content.get("conversation") or []
+    if conversation:
+        dialogue = [(voice_map[line["gender"]], line["context"]) for line in conversation]
+    else:
+        # immediate_ack schema keeps the utterance in follow_up with a 男/女 prefix.
+        gender, text = _split_speaker(content["follow_up"])
+        dialogue = [(voice_map[gender], text)]
 
     output_files = []
 
@@ -448,120 +562,141 @@ def _generate_express(content, type, seq, uid):
     # Return full blob path
     return f"{os.environ['AZURE_CONTAINER_URL']}/{os.environ['AZURE_VOICE_CONTAINER']}/{blob_name}"
 
-def _generate_image(prompt: str, retry: int=10):
-
-    KIA_API_KEY = os.environ["KIA_API_KEY"]
-    url = "https://api.kie.ai/api/v1/gpt4o-image/generate"
-
-    payload = {
-        "filesUrl": [
-            "https://strolandaws8409947751408.blob.core.windows.net/$web/jlpt_refer01.png",
-            "https://strolandaws8409947751408.blob.core.windows.net/$web/jlpt_refer02.png",
-            "https://strolandaws8409947751408.blob.core.windows.net/$web/jlpt_refer03.png"
-        ],
-        "prompt": (
-                "Draw a simple black-and-white line illustration in the style of JLPT exam pictures. "
-                "The style should be minimal, with clean outlines and look like an educational test question picture. "
-                "Please ensure that no text appears in the picture. "
-                "You can refer to the style of uploaded pictures. "
-                "Write an arrow symbol pointing to the person who speaks first. "
-                "The image describes the following scene:\n\n" + prompt
-        ),
-        "size": "3:2",
-        "callBackUrl": os.environ["IMAGE_CALLBACK_URL"],
-        "isEnhance": False,
-        "uploadCn": False,
-        "nVariants": 1,
-        "enableFallback": False,
-        "fallbackModel": "GPT_IMAGE_1"
-    }
-
-    headers = {
-        "Authorization": f"Bearer {KIA_API_KEY}",
-        "Content-Type": "application/json"
-    }
-
-    # Submit generation request
-    response = requests.post(url, json=payload, headers=headers)
-    response.raise_for_status()
-    task_id = response.json()['data']['taskId']
-
-    # Construct image URL
-    image_url = f"{os.environ['AZURE_CONTAINER_URL']}/{os.environ['AZURE_IMAGE_CONTAINER']}/4o_images_{task_id}_image_1.png"
-
-    # Poll up to 5 times, 15 seconds apart
-    logger.info("pause 60 sec to wait for task {} completion".format(task_id))
-    time.sleep(60)
-    for attempt in range(retry):
-        time.sleep(15)
-        try:
-            r = requests.head(image_url)
-            if r.status_code == 200:
-                return image_url
-        except requests.RequestException:
-            pass
-        logger.info(f"Attempt {attempt + 1}: Image not ready yet.")
-
-    # Raise exception if not ready after retries
-    raise RuntimeError(f"Failed to generate image after 5 attempts: {image_url}")
+# These public reference illustrations preserve the two existing JLPT image styles.
+_EXPRESSION_REFERENCES = tuple(
+    f"https://strolandaws8409947751408.blob.core.windows.net/$web/jlpt_refer0{i}.png"
+    for i in range(1, 4)
+)
+_COMIC_REFERENCES = tuple(
+    f"https://strolandaws8409947751408.blob.core.windows.net/$web/jlpt_refer0{i}.png"
+    for i in range(4, 7)
+)
 
 
-def _generate_comic_strip(obj, retry: int=10):
+def _generate_jlpt_image(prompt: str, reference_urls: tuple[str, ...]) -> str:
+    """Generate an image synchronously and upload it to the existing image container."""
+    # Import lazily so non-image tasks can run without initializing the image client.
+    import google.genai as genai
+    from google.genai import types as genai_types
 
-    KIA_API_KEY = os.environ["KIA_API_KEY"]
-    url = "https://api.kie.ai/api/v1/gpt4o-image/generate"
+    api_key = os.environ["GEMINI_API_KEY"]
+    image_container = os.environ["AZURE_IMAGE_CONTAINER"]
+    container_url = os.environ["AZURE_CONTAINER_URL"].rstrip("/")
 
-    payload = {
-        "filesUrl": [
-            "https://strolandaws8409947751408.blob.core.windows.net/$web/jlpt_refer04.png",
-            "https://strolandaws8409947751408.blob.core.windows.net/$web/jlpt_refer05.png",
-            "https://strolandaws8409947751408.blob.core.windows.net/$web/jlpt_refer06.png"
-        ],
-        "prompt": (
-                "Create a 4-panel black-and-white manga-style comic strip in a simple instructional illustration style. "
-                "Arrange the panels in a 2×2 grid. show sequence number on the left-up conner at each panel"
-                "The style should be minimal, with clean outlines and look like an educational test question picture."
-                "No text, no words, no signage. Each picture must depict a completely unique scene. No repetition in different panels"
-                f"You can refer to the style of uploaded pictures. The image should be easily and directly understood by user"
-                f"The image describes the following 4 scenes in order: \n\n" + ",".join(obj["choices"])
-        ),
-        "size": "3:2",
-        "callBackUrl": os.environ["IMAGE_CALLBACK_URL"],
-        "isEnhance": False,
-        "uploadCn": False,
-        "nVariants": 1,
-        "enableFallback": False,
-        "fallbackModel": "GPT_IMAGE_1"
-    }
+    contents = [prompt]
+    for url in reference_urls:
+        response = requests.get(url, timeout=30)
+        response.raise_for_status()
+        with Image.open(BytesIO(response.content)) as reference:
+            buffer = BytesIO()
+            reference.save(buffer, format="PNG")
+        contents.append(genai_types.Part(
+            inline_data=genai_types.Blob(data=buffer.getvalue(), mime_type="image/png")
+        ))
 
-    headers = {
-        "Authorization": f"Bearer {KIA_API_KEY}",
-        "Content-Type": "application/json"
-    }
+    client = genai.Client(api_key=api_key)
+    try:
+        response = client.models.generate_content(
+            model="gemini-nano-banana-3",
+            contents=contents,
+            config=genai_types.GenerateContentConfig(
+                response_modalities=["Image", "Text"],
+                thinking_config=genai_types.ThinkingConfig(
+                    thinking_level=genai_types.ThinkingLevel.HIGH,
+                ),
+                image_config=genai_types.ImageConfig(image_size="2K", aspect_ratio="3:2"),
+            ),
+        )
+    finally:
+        client.close()
 
-    # Submit generation request
-    response = requests.post(url, json=payload, headers=headers)
-    response.raise_for_status()
-    task_id = response.json()['data']['taskId']
+    image_bytes = None
+    for candidate in response.candidates or []:
+        content = getattr(candidate, "content", None)
+        for part in getattr(content, "parts", None) or []:
+            inline_data = getattr(part, "inline_data", None)
+            if inline_data and inline_data.data:
+                image_bytes = inline_data.data
+                break
+        if image_bytes:
+            break
+    if not image_bytes:
+        raise RuntimeError("Nano Banana returned no image data")
 
-    # Construct image URL
-    image_url = f"{os.environ['AZURE_CONTAINER_URL']}/{os.environ['AZURE_IMAGE_CONTAINER']}/4o_images_{task_id}_image_1.png"
+    # Keep the existing callback's 500px PNG output and public URL contract.
+    with Image.open(BytesIO(image_bytes)) as image:
+        image.load()
+        # JLPT exam pictures are monochrome line art. The color image model can
+        # still add colored accents (e.g. signage) despite a black-and-white
+        # prompt, so force grayscale to guarantee the reference B&W style.
+        image = image.convert("L")
+        image.thumbnail((500, 500), Image.Resampling.LANCZOS)
+        buffer = BytesIO()
+        image.save(buffer, format="PNG")
+    blob_name = f"jlpt_images/{uuid.uuid4().hex}.png"
+    image_client = blob_service_client.get_container_client(image_container)
+    image_client.upload_blob(
+        name=blob_name,
+        data=buffer.getvalue(),
+        overwrite=False,
+        timeout=300,
+        content_settings=ContentSettings(content_type="image/png"),
+    )
+    logger.info("Uploaded generated image as blob %s", blob_name)
+    return f"{container_url}/{image_container}/{blob_name}"
 
-    # Poll up to 5 times, 15 seconds apart
-    logger.info("pause 60 sec to wait for task {} completion".format(task_id))
-    time.sleep(60)
-    for attempt in range(retry):
-        time.sleep(15)
-        try:
-            r = requests.head(image_url)
-            if r.status_code == 200:
-                return image_url
-        except requests.RequestException:
-            pass
-        logger.info(f"Attempt {attempt + 1}: Image not ready yet.")
 
-    # Raise exception if not ready after retries
-    raise RuntimeError(f"Failed to generate image after 5 attempts: {image_url}")
+def _generate_image(prompt: str) -> str:
+    return _generate_jlpt_image(
+        "Draw a simple black-and-white line illustration in the style of JLPT exam pictures. "
+        "Use minimal, clean outlines in pure grayscale (black ink on white with gray shading only), "
+        "with no color anywhere. Do not include any text, words or signage. "
+        "Use the attached illustrations as style references. Draw an arrow pointing to "
+        "the person who speaks first. The image describes the following scene:\n\n" + prompt,
+        _EXPRESSION_REFERENCES,
+    )
+
+
+def _generate_comic_strip(obj) -> str:
+    choices = obj["choices"]
+    if len(choices) != 4 or not all(isinstance(choice, str) and choice.strip() for choice in choices):
+        raise ValueError("A comic strip requires four non-empty scene descriptions")
+    scenes = "\n".join(f"{i}. {choice}" for i, choice in enumerate(choices, 1))
+    # Ground the pictures in the actual listening content: pass the background,
+    # the dialogue and the follow-up question so the panels share the real
+    # characters, setting and situation instead of generic scenes.
+    speaker_labels = {"male": "男", "male1": "男1", "male2": "男2",
+                      "female": "女", "female1": "女1", "female2": "女2"}
+    context_parts = []
+    background = obj.get("background", "")
+    if background:
+        context_parts.append(background)
+    for turn in obj.get("conversation", []):
+        text = turn.get("context", "")
+        if not text:
+            continue
+        speaker = speaker_labels.get(turn.get("gender", ""), turn.get("gender", ""))
+        context_parts.append(f"{speaker}：{text}" if speaker else text)
+    follow_up = obj.get("follow_up", "")
+    if follow_up:
+        context_parts.append(f"Follow-up question: {follow_up}")
+    context = "\n".join(context_parts)
+    return _generate_jlpt_image(
+        "Create a four-panel black-and-white manga-style comic strip for a JLPT listening question. "
+        "Use the conversation context below to establish the characters, their appearance, the setting "
+        "and the situation, and draw all four panels in that same context with the same characters. "
+        "The four panels are the four answer options: each shows a different candidate scene, so keep "
+        "them visually distinct from one another. Draw in pure grayscale (black ink on white with gray "
+        "shading only) with no color anywhere, including signs, clothing and objects, and make the four "
+        "options distinguishable by shapes, objects and actions, never by color.\n\n"
+        "Conversation context:\n" + context + "\n\n"
+        "Arrange the four scenes in a 2×2 grid, in the order given: top-left, top-right, "
+        "bottom-left, bottom-right. Mark the upper-left corner of each panel with its "
+        "corresponding numeral 1, 2, 3 or 4. Do not include any other text, words or signage. "
+        "Use minimal, clean outlines, following the attached illustrations as style references.\n\n"
+        "Scene options:\n" + scenes,
+        _COMIC_REFERENCES,
+    )
 
 def _extract_questions_qa_lines(data, limit):
     output_lines = []

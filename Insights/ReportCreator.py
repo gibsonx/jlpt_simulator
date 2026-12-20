@@ -494,6 +494,7 @@ new Chart(document.getElementById('radar'), {{
 """
     base_path = os.environ["PROJECT_PATH"]
     report_output = os.path.join(base_path, f"output")
+    os.makedirs(report_output, exist_ok=True)
 
     file_name = f"jlpt_report_{data['_id']}.html"
 
