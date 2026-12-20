@@ -9,7 +9,7 @@ Group=root
 WorkingDirectory=/root/jlpt_simulator
 Environment=PYTHONUNBUFFERED=1
 EnvironmentFile=-/etc/default/picture_server
-ExecStart=/usr/bin/python3 /root/jlpt_simulator/callback/picture_server.py
+ExecStart=/root/jlpt_venv/bin/python3 /root/jlpt_simulator/callback/picture_server.py
 Restart=always
 RestartSec=5
 KillSignal=SIGINT
